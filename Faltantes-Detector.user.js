@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faltantes - Detector de entregas (Rappi / PedidosYa)
 // @namespace    faltantes-delivery
-// @version      1.2.13
+// @version      1.2.14
 // @description  Lee que pedidos siguen activos en Rappi y PedidosYa y le avisa a Faltantes para retirar solos los ya entregados.
 // @author       Erick R.
 // @match        https://aliados.rappi.com/*
@@ -19,7 +19,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  var VERSION = '1.2.13';
+  var VERSION = '1.2.14';
   var PUENTE = 'http://localhost:8787/api/activos';
   var host = (location.host || '');
   var PLATAFORMA = /rappi/i.test(host) ? 'Rappi' : (/restaurant-partners|portal-app\.pedidosya/i.test(host) ? 'PedidosYa' : (/didi-food/i.test(host) ? 'DiDi' : ''));
@@ -221,8 +221,8 @@
 
   // PeYa: las consultas salen DESDE LA PROPIA PAGINA (mismo origen, cookies y cabeceras de la app),
   // iguales a las que hace la app. Desde Tampermonkey (fuera de la pagina) PeYa las marca como robot.
-  function pedirPeYa(metodo, url, headers, body, timeoutMs, cb) {
-    var hecho = false, via = (tpl && tpl.via) || 'xhr', cred = (tpl && tpl.cred) || '';
+  function pedirPeYa(metodo, url, headers, body, timeoutMs, cb, opts) {
+    var hecho = false, via = (opts && opts.via) || (tpl && tpl.via) || 'xhr', cred = (opts && opts.cred) || (tpl && tpl.cred) || '';
     url = absoluta(url);
     metodo = metodo || 'GET';
     var conCuerpo = body != null && String(metodo).toUpperCase() !== 'GET';
@@ -298,6 +298,35 @@
         emitirSeguimiento();
       } catch (e) {}
     });
+  }
+
+  // ---- PedidosYa live-orders: revisar a ritmo bajo los pedidos pendientes (ID oma_ que trae Inforest) ----
+  // Solo en la pagina portal-app (las demas tiendas no pasan por aqui). Una consulta por tic, cada pedido ~cada 3 min.
+  var pendientesPeYa = [], pendientesAt = 0, revisadoPeYa = {}, pausaPeYaHasta = 0;
+  function revisarPendientesPeYa() {
+    if (Date.now() < pausaPeYaHasta) return;
+    if (Date.now() - pendientesAt > 60000) {
+      pendientesAt = Date.now();
+      try {
+        GM_xmlhttpRequest({ method: 'GET', url: 'http://localhost:8787/api/peya/pendientes', timeout: 4000,
+          onload: function (r) { try { var j = JSON.parse(r.responseText); if (r.status >= 200 && r.status < 300 && j && Array.isArray(j.items)) pendientesPeYa = j.items; } catch (e) {} },
+          onerror: function () {}, ontimeout: function () {} });
+      } catch (e) {}
+    }
+    if (!pendientesPeYa.length) return;
+    var elegido = null, mas = Infinity;
+    for (var i = 0; i < pendientesPeYa.length; i++) {
+      var it = pendientesPeYa[i], ult = revisadoPeYa[it.omaId] || 0;
+      if (!it.omaId || Date.now() - ult < 180000) continue;
+      if (ult < mas) { mas = ult; elegido = it; }
+    }
+    if (!elegido) return;
+    revisadoPeYa[elegido.omaId] = Date.now();
+    pedirPeYa('GET', 'https://vendor-api.us.restaurant-partners.com/api/1/deliveries/' + encodeURIComponent(elegido.omaId), {}, null, 8000,
+      function (status, texto) {
+        if (status >= 200 && status < 300) { procesarOma(texto); }
+        else if (status === 401 || status === 403 || status === 429) { pausaPeYaHasta = Date.now() + 600000; avisoHttp(status, 'revision de pendientes'); }
+      }, { via: 'fetch', cred: 'include' });
   }
 
   // ---- Interceptar fetch (captura plantilla + procesa) ----
@@ -385,6 +414,7 @@
     ponerBadge();
     log('detector cargado en', PLATAFORMA || host);
     badgeTxt('esperando lectura de ' + PLATAFORMA, '#6b746b');
+    if (/portal-app\.pedidosya/i.test(host)) { setInterval(function () { try { revisarPendientesPeYa(); } catch (e) {} }, 20000); }
     // El inicio y los errores no son listas vacias: solo se envia tras leer la app.
     if (PLATAFORMA === 'PedidosYa') {
       // PeYa refresca su lista sola y esas lecturas se interceptan gratis. Solo consultamos si en el
