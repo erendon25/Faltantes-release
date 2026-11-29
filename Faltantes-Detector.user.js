@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faltantes - Detector de entregas (Rappi / PedidosYa)
 // @namespace    faltantes-delivery
-// @version      1.2.15
+// @version      1.2.16
 // @description  Lee que pedidos siguen activos en Rappi y PedidosYa y le avisa a Faltantes para retirar solos los ya entregados.
 // @author       Erick R.
 // @match        https://aliados.rappi.com/*
@@ -19,7 +19,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  var VERSION = '1.2.15';
+  var VERSION = '1.2.16';
   var PUENTE = 'http://localhost:8787/api/activos';
   var host = (location.host || '');
   var PLATAFORMA = /rappi/i.test(host) ? 'Rappi' : (/restaurant-partners|portal-app\.pedidosya/i.test(host) ? 'PedidosYa' : (/didi-food/i.test(host) ? 'DiDi' : ''));
@@ -315,7 +315,7 @@
           onerror: function () {}, ontimeout: function () {} });
       } catch (e) {}
     }
-    if (!pendientesPeYa.length || !omaCabeceras) return; // sin cabeceras de la pagina no consulta (evita 401)
+    if (!pendientesPeYa.length) return;
     var elegido = null, mas = Infinity;
     for (var i = 0; i < pendientesPeYa.length; i++) {
       var it = pendientesPeYa[i], ult = revisadoPeYa[it.omaId] || 0;
@@ -324,7 +324,8 @@
     }
     if (!elegido) return;
     revisadoPeYa[elegido.omaId] = Date.now();
-    pedirPeYa('GET', 'https://vendor-api.us.restaurant-partners.com/api/1/deliveries/' + encodeURIComponent(elegido.omaId), omaCabeceras, null, 8000,
+    // Con las cabeceras de la pagina si ya se capturaron; si no, con la sesion de la pagina (cookies). Un 401 pausa.
+    pedirPeYa('GET', 'https://vendor-api.us.restaurant-partners.com/api/1/deliveries/' + encodeURIComponent(elegido.omaId), omaCabeceras || {}, null, 8000,
       function (status, texto) {
         if (status >= 200 && status < 300) { procesarOma(texto); }
         else if (status === 401 || status === 403 || status === 429) { pausaPeYaHasta = Date.now() + 600000; avisoHttp(status, 'revision de pendientes'); }
