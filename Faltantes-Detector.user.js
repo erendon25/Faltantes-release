@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faltantes - Detector de entregas (Rappi / PedidosYa)
 // @namespace    faltantes-delivery
-// @version      1.2.14
+// @version      1.2.15
 // @description  Lee que pedidos siguen activos en Rappi y PedidosYa y le avisa a Faltantes para retirar solos los ya entregados.
 // @author       Erick R.
 // @match        https://aliados.rappi.com/*
@@ -19,7 +19,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  var VERSION = '1.2.14';
+  var VERSION = '1.2.15';
   var PUENTE = 'http://localhost:8787/api/activos';
   var host = (location.host || '');
   var PLATAFORMA = /rappi/i.test(host) ? 'Rappi' : (/restaurant-partners|portal-app\.pedidosya/i.test(host) ? 'PedidosYa' : (/didi-food/i.test(host) ? 'DiDi' : ''));
@@ -302,7 +302,9 @@
 
   // ---- PedidosYa live-orders: revisar a ritmo bajo los pedidos pendientes (ID oma_ que trae Inforest) ----
   // Solo en la pagina portal-app (las demas tiendas no pasan por aqui). Una consulta por tic, cada pedido ~cada 3 min.
-  var pendientesPeYa = [], pendientesAt = 0, revisadoPeYa = {}, pausaPeYaHasta = 0;
+  var pendientesPeYa = [], pendientesAt = 0, revisadoPeYa = {}, pausaPeYaHasta = 0, omaCabeceras = null;
+  // Cabeceras de la propia pagina para vendor-api (sin ellas PedidosYa responde 401). Se toman de sus consultas oma_.
+  function guardarCabecerasOma(h) { var l = limpiarHeaders(h); for (var k in l) { if (Object.prototype.hasOwnProperty.call(l, k)) { omaCabeceras = l; return; } } }
   function revisarPendientesPeYa() {
     if (Date.now() < pausaPeYaHasta) return;
     if (Date.now() - pendientesAt > 60000) {
@@ -313,7 +315,7 @@
           onerror: function () {}, ontimeout: function () {} });
       } catch (e) {}
     }
-    if (!pendientesPeYa.length) return;
+    if (!pendientesPeYa.length || !omaCabeceras) return; // sin cabeceras de la pagina no consulta (evita 401)
     var elegido = null, mas = Infinity;
     for (var i = 0; i < pendientesPeYa.length; i++) {
       var it = pendientesPeYa[i], ult = revisadoPeYa[it.omaId] || 0;
@@ -322,7 +324,7 @@
     }
     if (!elegido) return;
     revisadoPeYa[elegido.omaId] = Date.now();
-    pedirPeYa('GET', 'https://vendor-api.us.restaurant-partners.com/api/1/deliveries/' + encodeURIComponent(elegido.omaId), {}, null, 8000,
+    pedirPeYa('GET', 'https://vendor-api.us.restaurant-partners.com/api/1/deliveries/' + encodeURIComponent(elegido.omaId), omaCabeceras, null, 8000,
       function (status, texto) {
         if (status >= 200 && status < 300) { procesarOma(texto); }
         else if (status === 401 || status === 403 || status === 429) { pausaPeYaHasta = Date.now() + 600000; avisoHttp(status, 'revision de pendientes'); }
@@ -342,7 +344,7 @@
         var cred = (args[1] && args[1].credentials) || (args[0] && typeof args[0] === 'object' && args[0].credentials) || '';
         var lectura = ++secuencia;
         return _fetch.apply(this, args).then(function (r) {
-          try { var uo = (r && r.url) || url; if (r.status >= 200 && r.status < 300 && coincideOma(uo)) { r.clone().text().then(procesarOma).catch(function () {}); } } catch (e) {}
+          try { var uo = (r && r.url) || url; if (r.status >= 200 && r.status < 300 && coincideOma(uo)) { guardarCabecerasOma(hdrs); r.clone().text().then(procesarOma).catch(function () {}); } } catch (e) {}
           try { var u = (r && r.url) || url; if (r.status >= 200 && r.status < 300 && coincide(u)) { guardarPlantilla(u, hdrs, metodo, body, 'fetch', cred); r.clone().text().then(function (t) { procesarAutoritativa(u, t, lectura); }).catch(function(){}); } } catch (e) {}
           return r;
         });
@@ -359,7 +361,7 @@
       var self = this; self.__b = body;
       var lectura = ++secuencia;
       this.addEventListener('load', function () {
-        try { if (self.status >= 200 && self.status < 300 && coincideOma(self.__u || '')) { procesarOma(self.responseText || ''); return; } } catch (e) {}
+        try { if (self.status >= 200 && self.status < 300 && coincideOma(self.__u || '')) { guardarCabecerasOma(self.__h || {}); procesarOma(self.responseText || ''); return; } } catch (e) {}
         try {
           if (self.status < 200 || self.status >= 300 || !coincide(self.__u || '')) return;
           guardarPlantilla(self.__u, self.__h || {}, self.__m, self.__b, 'xhr', self.withCredentials ? 'include' : '');
