@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Faltantes - Detector de entregas (Rappi / PedidosYa)
 // @namespace    faltantes-delivery
-// @version      1.2.12
+// @version      1.2.13
 // @description  Lee que pedidos siguen activos en Rappi y PedidosYa y le avisa a Faltantes para retirar solos los ya entregados.
 // @author       Erick R.
 // @match        https://aliados.rappi.com/*
@@ -19,7 +19,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  var VERSION = '1.2.12';
+  var VERSION = '1.2.13';
   var PUENTE = 'http://localhost:8787/api/activos';
   var host = (location.host || '');
   var PLATAFORMA = /rappi/i.test(host) ? 'Rappi' : (/restaurant-partners|portal-app\.pedidosya/i.test(host) ? 'PedidosYa' : (/didi-food/i.test(host) ? 'DiDi' : ''));
@@ -116,6 +116,21 @@
     if (v.charAt(0) === '/') return proto + '//' + location.host + v;
     return v;
   }
+  // PedidosYa (portal live-orders): cada pedido llega con su respuesta "oma_…" y la pagina la vuelve a pedir al recogerlo.
+  // Se leen esas respuestas que la propia pagina hace (sin llamadas extra). Solo PICKED_UP/CLOSED retira.
+  var omaPedidos = {};   // externalId -> { keys, kind: 'open'|'handed'|'cancelled', visto }
+  function coincideOma(url){ return /\/api\/1\/deliveries\/oma_[^/?#]+/i.test(String(url)); }
+  function procesarOma(texto){
+    try {
+      var p = JSON.parse(texto);
+      if (!p || p.externalId == null || !String(p.externalId).trim()) return;
+      var pk = String(p.externalId).trim(); var keys = [pk];
+      if (p.shortCode != null) keys.push(String(p.shortCode));
+      var estado = estadoPeYa(p);
+      omaPedidos[pk] = { keys: keys, kind: estado === 'handed' ? 'handed' : (estado === 'cancelled' ? 'cancelled' : 'open'), visto: Date.now() };
+      emitirSeguimiento();
+    } catch (e) {}
+  }
   function getFrom(url){ try{ var m = String(url).match(/[?&]from=([^&]+)/i); return m ? decodeURIComponent(m[1]) : ''; }catch(e){ return ''; } }
   function coincide(url){
     var value = String(url);
@@ -191,6 +206,15 @@
       // Confirmar por ID externo completo: el numero corto puede reutilizarse otro dia.
       if (t.kind === 'handed') entregados.push(terminado);
       else cancelados.push(terminado);
+    }
+    var ahoraO = Date.now();
+    for (var ok in omaPedidos) {
+      if (!Object.prototype.hasOwnProperty.call(omaPedidos, ok)) continue;
+      var o = omaPedidos[ok];
+      if (ahoraO - o.visto > 6 * 3600000) { delete omaPedidos[ok]; continue; }
+      if (o.kind === 'open') { send = send.concat(o.keys); cantidad++; }
+      else if (o.kind === 'handed') entregados.push(ok);
+      else cancelados.push(ok);
     }
     registrar(send, entregados, cancelados, cantidad);
   }
@@ -289,6 +313,7 @@
         var cred = (args[1] && args[1].credentials) || (args[0] && typeof args[0] === 'object' && args[0].credentials) || '';
         var lectura = ++secuencia;
         return _fetch.apply(this, args).then(function (r) {
+          try { var uo = (r && r.url) || url; if (r.status >= 200 && r.status < 300 && coincideOma(uo)) { r.clone().text().then(procesarOma).catch(function () {}); } } catch (e) {}
           try { var u = (r && r.url) || url; if (r.status >= 200 && r.status < 300 && coincide(u)) { guardarPlantilla(u, hdrs, metodo, body, 'fetch', cred); r.clone().text().then(function (t) { procesarAutoritativa(u, t, lectura); }).catch(function(){}); } } catch (e) {}
           return r;
         });
@@ -305,6 +330,7 @@
       var self = this; self.__b = body;
       var lectura = ++secuencia;
       this.addEventListener('load', function () {
+        try { if (self.status >= 200 && self.status < 300 && coincideOma(self.__u || '')) { procesarOma(self.responseText || ''); return; } } catch (e) {}
         try {
           if (self.status < 200 || self.status >= 300 || !coincide(self.__u || '')) return;
           guardarPlantilla(self.__u, self.__h || {}, self.__m, self.__b, 'xhr', self.withCredentials ? 'include' : '');
