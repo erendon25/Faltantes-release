@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Faltantes - Detector de entregas (Rappi / PedidosYa)
 // @namespace    faltantes-delivery
-// @version      1.2.11
+// @version      1.2.12
 // @description  Lee que pedidos siguen activos en Rappi y PedidosYa y le avisa a Faltantes para retirar solos los ya entregados.
 // @author       Erick R.
 // @match        https://aliados.rappi.com/*
 // @match        https://web.us.restaurant-partners.com/*
+// @match        https://portal-app.pedidosya.com/*
+// @match        https://didi-food.com/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @connect      localhost
@@ -17,10 +19,10 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  var VERSION = '1.2.11';
+  var VERSION = '1.2.12';
   var PUENTE = 'http://localhost:8787/api/activos';
   var host = (location.host || '');
-  var PLATAFORMA = /rappi/i.test(host) ? 'Rappi' : (/restaurant-partners/i.test(host) ? 'PedidosYa' : '');
+  var PLATAFORMA = /rappi/i.test(host) ? 'Rappi' : (/restaurant-partners|portal-app\.pedidosya/i.test(host) ? 'PedidosYa' : (/didi-food/i.test(host) ? 'DiDi' : ''));
 
   var ultimaFirma = null;
   var secuencia = 0, ultimaLectura = 0, consultando = false;
